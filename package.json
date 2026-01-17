@@ -1,0 +1,22 @@
+{
+  "name": "google-maps-scraper",
+  "version": "1.0.0",
+  "description": "Scraper for residential buildings in El Poblado using OSM and Google Maps",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "osm": "node fetch_osm_buildings.js",
+    "gmaps": "node gmaps_grid_scraper.js",
+    "merge": "node merge_data.js"
+  },
+  "dependencies": {
+    "@tmcw/togeojson": "^5.8.1",
+    "@turf/turf": "^7.0.0",
+    "@xmldom/xmldom": "^0.8.11",
+    "axios": "^1.6.7",
+    "csv-parser": "^3.0.0",
+    "csv-writer": "^1.6.0",
+    "jszip": "^3.10.1",
+    "puppeteer": "^22.0.0"
+  }
+}
