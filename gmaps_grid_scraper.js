@@ -19,6 +19,113 @@ function randomDelay() {
   return MIN_DELAY + Math.random() * (MAX_DELAY - MIN_DELAY);
 }
 
+// Extract address and neighborhood from a place's detail panel
+async function extractPlaceDetails(page, placeIndex) {
+  try {
+    // Get all place links fresh (DOM may have changed)
+    const placeLinks = await page.$$('a.hfpxzc');
+    if (placeIndex >= placeLinks.length) {
+      return { address: '', neighborhood: '' };
+    }
+
+    // Click on the place to open detail panel
+    await placeLinks[placeIndex].click();
+    await sleep(2000 + Math.random() * 1000);
+
+    // Wait for detail panel to load - try multiple selectors
+    const detailSelectors = [
+      'button[data-item-id="address"]',
+      '[data-item-id="address"]',
+      '.rogA2c',
+      '[data-item-id^="address"]'
+    ];
+
+    let detailLoaded = false;
+    for (const selector of detailSelectors) {
+      try {
+        await page.waitForSelector(selector, { timeout: 5000 });
+        detailLoaded = true;
+        break;
+      } catch {
+        continue;
+      }
+    }
+
+    // Extract address
+    let address = '';
+    let neighborhood = '';
+
+    if (detailLoaded) {
+      const details = await page.evaluate(() => {
+        let addr = '';
+        let hood = '';
+
+        // Try multiple selectors for address
+        const addressSelectors = [
+          'button[data-item-id="address"] .fontBodyMedium',
+          'button[data-item-id="address"]',
+          '[data-item-id="address"] .Io6YTe',
+          '.rogA2c .Io6YTe',
+          '[data-item-id^="address"]'
+        ];
+
+        for (const selector of addressSelectors) {
+          const el = document.querySelector(selector);
+          if (el && el.textContent) {
+            addr = el.textContent.trim();
+            break;
+          }
+        }
+
+        // Try to extract neighborhood from address or dedicated element
+        const neighborhoodSelectors = [
+          '[data-item-id="neighborhood"]',
+          'button[data-item-id="neighborhood"]'
+        ];
+
+        for (const selector of neighborhoodSelectors) {
+          const el = document.querySelector(selector);
+          if (el && el.textContent) {
+            hood = el.textContent.trim();
+            break;
+          }
+        }
+
+        // If no dedicated neighborhood, try to parse from address
+        // Colombian addresses: "Street, Neighborhood, City, Department"
+        // Example: "Cl. 23 Sur #27b-64, La Abadia, Envigado, Antioquia"
+        if (!hood && addr) {
+          const parts = addr.split(',').map(p => p.trim());
+          if (parts.length >= 2) {
+            // The neighborhood is typically the 2nd part (index 1)
+            hood = parts[1] || '';
+          }
+        }
+
+        return { address: addr, neighborhood: hood };
+      });
+
+      address = details.address;
+      neighborhood = details.neighborhood;
+    }
+
+    // Go back to search results
+    await page.keyboard.press('Escape');
+    await sleep(1000 + Math.random() * 500);
+
+    return { address, neighborhood };
+
+  } catch (error) {
+    console.log(`Error extracting details for place ${placeIndex}: ${error.message}`);
+    // Try to recover by pressing Escape
+    try {
+      await page.keyboard.press('Escape');
+      await sleep(500);
+    } catch {}
+    return { address: '', neighborhood: '' };
+  }
+}
+
 function generateGridCells(bbox, polygon, gridSizeMeters) {
   const cells = [];
 
@@ -139,24 +246,18 @@ async function searchGoogleMaps(page, lat, lon, searchTerm) {
     previousCount = currentCount;
   }
 
-  // Extract results using correct selectors for current Google Maps
-  const extractedResults = await page.evaluate(() => {
-    // Find all place links (class hfpxzc is used for place result links)
+  // Extract basic results from search listing
+  const basicResults = await page.evaluate(() => {
     const placeLinks = document.querySelectorAll('a.hfpxzc');
     const data = [];
     const seenNames = new Set();
 
     placeLinks.forEach(link => {
       const href = link.getAttribute('href') || '';
-
-      // Get name from aria-label
       const name = link.getAttribute('aria-label') || '';
 
-      // Extract coordinates from href - format is !3d{lat}!4d{lon}
       const latMatch = href.match(/!3d(-?\d+\.\d+)/);
       const lonMatch = href.match(/!4d(-?\d+\.\d+)/);
-
-      // Extract place ID from href (hex ID after 0x)
       const placeIdMatch = href.match(/0x[0-9a-f]+:0x[0-9a-f]+/i);
       const placeId = placeIdMatch ? placeIdMatch[0] : null;
 
@@ -174,7 +275,28 @@ async function searchGoogleMaps(page, lat, lon, searchTerm) {
     return data;
   });
 
-  return extractedResults;
+  // Now visit each place to get address and neighborhood
+  console.log(`  Extracting details for ${basicResults.length} places...`);
+  const enrichedResults = [];
+
+  for (let i = 0; i < basicResults.length; i++) {
+    const place = basicResults[i];
+    console.log(`    [${i + 1}/${basicResults.length}] ${place.name}`);
+
+    // Get address and neighborhood from detail panel
+    const details = await extractPlaceDetails(page, i);
+
+    enrichedResults.push({
+      ...place,
+      address: details.address,
+      neighborhood: details.neighborhood
+    });
+
+    // Delay between detail page visits
+    await sleep(randomDelay());
+  }
+
+  return enrichedResults;
 }
 
 async function runGmapsScraper() {
@@ -237,6 +359,8 @@ async function runGmapsScraper() {
               seenPlaceIds.add(result.placeId);
               progress.results.push({
                 name: result.name,
+                address: result.address || '',
+                neighborhood: result.neighborhood || '',
                 lat: result.lat,
                 lon: result.lon,
                 source: 'gmaps'
@@ -246,6 +370,8 @@ async function runGmapsScraper() {
               // No placeId, add anyway (might be duplicate)
               progress.results.push({
                 name: result.name,
+                address: result.address || '',
+                neighborhood: result.neighborhood || '',
                 lat: result.lat,
                 lon: result.lon,
                 source: 'gmaps'
@@ -282,6 +408,8 @@ async function writeResults(results) {
     path: OUTPUT_FILE,
     header: [
       { id: 'name', title: 'name' },
+      { id: 'address', title: 'address' },
+      { id: 'neighborhood', title: 'neighborhood' },
       { id: 'lat', title: 'lat' },
       { id: 'lon', title: 'lon' },
       { id: 'source', title: 'source' }
